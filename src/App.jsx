@@ -87,6 +87,9 @@ export default function App() {
   const [activeAccountId, setActiveAccountId] = useState(null);
   const [userAccounts, setUserAccounts] = useState([]);
 
+  // ── Online / Offline ──
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+
   const handleAuthSuccess = (session) => setCurrentUser(session);
   const handleLogout = () => {
     clearSession();
@@ -96,6 +99,18 @@ export default function App() {
     setUserAccounts([]);
     setTrades([]);
   };
+
+  // ── Online / Offline listener ──
+  useEffect(() => {
+    const goOnline  = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online',  goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online',  goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
 
   // ── Account Mode: null | 'propfirm' | 'live' ──
   const [accountMode, setAccountMode] = useState(null);
@@ -135,10 +150,22 @@ export default function App() {
     risk: 40, slPips: 10, result: 'Win', pl: 80,
     setup: 'Liquidity Sweep', tags: '', grade: 'A+', emotionBefore: 'Calm',
     entryHour: new Date().getHours(),
+    tradeDate: new Date().toISOString().split('T')[0],
     executions: [] // array of { type: 'ENTRY'|'EXIT', side: 'BUY'|'SELL', lots: 0.1, price: 1.0950, time: '10:00' }
   });
 
   const [reviewTab, setReviewTab] = useState('details');
+
+  // ── Edit Trade ──
+  const [editingTradeIndex, setEditingTradeIndex] = useState(null);
+
+  // ── Journal Search & Filter ──
+  const [journalSearch, setJournalSearch] = useState('');
+  const [journalFilterResult, setJournalFilterResult] = useState('All');
+  const [journalFilterSession, setJournalFilterSession] = useState('All');
+  const [journalFilterSetup, setJournalFilterSetup] = useState('All');
+  const [journalPage, setJournalPage] = useState(1);
+  const JOURNAL_PAGE_SIZE = 20;
 
   // Broker Sync States
   const [syncTab, setSyncTab] = useState('mt5');
@@ -177,6 +204,19 @@ export default function App() {
   const dayOfWeekChartInstance = useRef(null);
   const hourlyChartRef = useRef(null);
   const hourlyChartInstance = useRef(null);
+
+  // Drawdown & Session P/L Chart Refs
+  const drawdownChartRef = useRef(null);
+  const drawdownChartInstance = useRef(null);
+  const sessionPlChartRef = useRef(null);
+  const sessionPlChartInstance = useRef(null);
+
+  // Theme Toggle State
+  const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'dark');
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('theme', theme);
+  }, [theme]);
 
   // ─────────────────────────────────────────────
   // SUPABASE PERSISTENCE & SYNC
@@ -259,6 +299,62 @@ export default function App() {
 
     loadUserData();
   }, [currentUser]);
+
+  const refreshAccounts = async () => {
+    if (currentUser) {
+      try {
+        const accounts = await fetchUserAccounts(currentUser.id);
+        if (accounts) setUserAccounts(accounts);
+      } catch (err) {
+        console.warn("Could not refresh accounts:", err);
+      }
+    }
+  };
+
+  const handleAccountSwitch = async (accountId) => {
+    if (accountId === 'new') {
+      setAccountMode(null);
+      setActiveAccountId(null);
+      return;
+    }
+    const acc = userAccounts.find(a => a.id === accountId);
+    if (!acc) return;
+    setDbLoading(true);
+    try {
+      setActiveAccountId(acc.id);
+      setAccountMode(acc.mode);
+      setStrategy(acc.strategy || 'controlled');
+      setPhase(acc.active_phase || 1);
+
+      const settingsObj = {
+        accountSize: parseFloat(acc.account_size),
+        commissionPerLot: parseFloat(acc.commission_per_lot)
+      };
+
+      if (acc.mode === 'propfirm') {
+        settingsObj.firmName = acc.firm_name;
+        settingsObj.numPhases = acc.num_phases;
+        settingsObj.p1TargetPercent = parseFloat(acc.p1_target_percent);
+        settingsObj.p2TargetPercent = parseFloat(acc.p2_target_percent);
+        settingsObj.dailyDrawdownPercent = parseFloat(acc.daily_drawdown_percent);
+        settingsObj.maxDrawdownPercent = parseFloat(acc.max_drawdown_percent);
+        settingsObj.maxTradesPerDay = acc.max_trades_per_day;
+        settingsObj.maxLossesPerDay = acc.max_losses_per_day;
+        settingsObj.dailyTargetProfitPercent = parseFloat(acc.daily_target_profit_pct);
+        setPropSettings(settingsObj);
+      } else {
+        settingsObj.accountName = acc.name;
+        setLiveSettings(settingsObj);
+      }
+
+      const dbTrades = await fetchTrades(acc.id);
+      if (dbTrades) setTrades(dbTrades);
+    } catch (err) {
+      console.error("Account switch failed:", err);
+    } finally {
+      setDbLoading(false);
+    }
+  };
 
   // Backup sync to localStorage for ultimate safety
   useEffect(() => {
@@ -411,6 +507,22 @@ export default function App() {
   };
   const stats = computeStats();
 
+  const thisWeekSummary = (() => {
+    const now = new Date();
+    const weekStart = new Date(now);
+    weekStart.setDate(now.getDate() - now.getDay());
+    weekStart.setHours(0,0,0,0);
+    const weekStr = weekStart.toISOString().split('T')[0];
+    const weekTrades = computedTrades.filter(t => t.rawDate >= weekStr);
+    const weekWins = weekTrades.filter(t => t.result === 'Win').length;
+    const weekTotal = weekTrades.filter(t => t.result !== 'BE').length;
+    const weekPL = weekTrades.reduce((acc, t) => acc + t.netPL, 0);
+    const bestSetupMap = {};
+    weekTrades.forEach(t => { if (!bestSetupMap[t.setup]) bestSetupMap[t.setup] = 0; if (t.result === 'Win') bestSetupMap[t.setup]++; });
+    const bestSetup = Object.keys(bestSetupMap).sort((a,b) => bestSetupMap[b]-bestSetupMap[a])[0] || '-';
+    return { trades: weekTrades.length, wins: weekWins, total: weekTotal, winRate: weekTotal > 0 ? Math.round((weekWins/weekTotal)*100) : 0, pl: weekPL, bestSetup };
+  })();
+
   // ─────────────────────────────────────────────
   // BREACH DETECTION (Prop Firm only)
   // ─────────────────────────────────────────────
@@ -486,8 +598,9 @@ export default function App() {
   const handleLogTrade = async (e) => {
     e.preventDefault();
     const tagsArr = loggerForm.tags.split(',').map(t => t.trim()).filter(t => t).map(t => t.startsWith('#') ? t : `#${t}`);
-    const rawDateStr = new Date().toISOString().split('T')[0];
-    const todayStr = new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit' });
+    const rawDateStr = loggerForm.tradeDate || new Date().toISOString().split('T')[0];
+    const dateObj = new Date(rawDateStr + 'T12:00:00');
+    const todayStr = dateObj.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit' });
     
     // Compute final lots and PL before saving if executions are used
     let finalLots = parseFloat(loggerForm.lots) || 0;
@@ -523,21 +636,36 @@ export default function App() {
       executions: loggerForm.executions || []
     };
 
-    // Update local state instantly for responsiveness
-    setTrades(prev => [...prev, { ...newTradeObj, tags: tagsArr }]);
+    if (editingTradeIndex !== null) {
+      // Update existing trade
+      const next = [...trades];
+      const original = trades[editingTradeIndex];
+      const updatedTrade = { ...original, ...newTradeObj, id: original.id, rawDate: loggerForm.tradeDate || original.rawDate };
+      next[editingTradeIndex] = updatedTrade;
+      setTrades(next);
+      setEditingTradeIndex(null);
+      if (activeAccountId && currentUser && original.id) {
+        try {
+          await saveTradeToSupabase(currentUser.id, activeAccountId, { ...updatedTrade, tags: tagsArr.join(', ') });
+        } catch(err) { console.warn('Edit save failed:', err); }
+      }
+    } else {
+      // Update local state instantly for responsiveness
+      setTrades(prev => [...prev, { ...newTradeObj, tags: tagsArr }]);
 
-    // Persist to Supabase if online
-    if (activeAccountId && currentUser) {
-      try {
-        await saveTradeToSupabase(currentUser.id, activeAccountId, newTradeObj);
-        const dbTrades = await fetchTrades(activeAccountId);
-        if (dbTrades) setTrades(dbTrades);
-      } catch (err) {
-        console.warn("Could not save trade to Supabase:", err);
+      // Persist to Supabase if online
+      if (activeAccountId && currentUser) {
+        try {
+          await saveTradeToSupabase(currentUser.id, activeAccountId, newTradeObj);
+          const dbTrades = await fetchTrades(activeAccountId);
+          if (dbTrades) setTrades(dbTrades);
+        } catch (err) {
+          console.warn("Could not save trade to Supabase:", err);
+        }
       }
     }
 
-    setLoggerForm({ pair: '', session: 'London', direction: 'BUY', lots: 0.40, risk: 40, slPips: 10, result: 'Win', pl: 80, setup: 'Liquidity Sweep', tags: '', grade: 'A+', emotionBefore: 'Calm', entryHour: new Date().getHours(), executions: [] });
+    setLoggerForm({ pair: '', session: 'London', direction: 'BUY', lots: 0.40, risk: 40, slPips: 10, result: 'Win', pl: 80, setup: 'Liquidity Sweep', tags: '', grade: 'A+', emotionBefore: 'Calm', entryHour: new Date().getHours(), tradeDate: new Date().toISOString().split('T')[0], executions: [] });
     setChecklist(Array(10).fill(false));
   };
 
@@ -546,6 +674,30 @@ export default function App() {
       const nextPL = result === 'Loss' ? prev.risk : result === 'Win' ? prev.risk * 2 : 0;
       return { ...prev, result, pl: nextPL };
     });
+  };
+
+  const handleEditTrade = (index) => {
+    const t = trades[index];
+    setEditingTradeIndex(index);
+    setLoggerForm({
+      pair: t.pair || '',
+      session: t.session || 'London',
+      direction: t.direction || 'BUY',
+      lots: t.lots || 0.40,
+      risk: t.risk || 40,
+      slPips: t.slPips || 10,
+      result: t.result || 'Win',
+      pl: Math.abs(t.pl || 0),
+      setup: t.setup || 'Liquidity Sweep',
+      tags: Array.isArray(t.tags) ? t.tags.join(', ') : (t.tags || ''),
+      grade: t.grade || 'A+',
+      emotionBefore: t.emotionBefore || 'Calm',
+      entryHour: t.entryHour || new Date().getHours(),
+      tradeDate: t.rawDate || new Date().toISOString().split('T')[0],
+      executions: t.executions || []
+    });
+    // Scroll to form
+    document.querySelector('.main-journal-area')?.scrollIntoView({ behavior: 'smooth' });
   };
 
   const deleteTrade = async (index) => {
@@ -898,13 +1050,28 @@ export default function App() {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const daysTrades = computedTrades.filter(t => t.rawDate === dateStr);
       let dayClass = 'calendar-day', content = '-';
+      let heatmapStyle = {};
       if (daysTrades.length > 0) {
         const netSum = daysTrades.reduce((acc, t) => acc + t.netPL, 0);
         dayClass += netSum > 0 ? ' win' : netSum < 0 ? ' loss' : ' neutral';
         content = `${netSum >= 0 ? '+' : ''}$${netSum.toFixed(0)}`;
+        
+        // Heatmap opacity calculation (max opacity 0.4 at $300 profit/loss)
+        const intensity = Math.min(Math.abs(netSum) / 300, 1);
+        if (netSum > 0) {
+          heatmapStyle = {
+            background: `rgba(46, 213, 115, ${0.05 + intensity * 0.35})`,
+            border: `1px solid rgba(46, 213, 115, ${0.1 + intensity * 0.4})`
+          };
+        } else if (netSum < 0) {
+          heatmapStyle = {
+            background: `rgba(255, 71, 87, ${0.05 + intensity * 0.35})`,
+            border: `1px solid rgba(255, 71, 87, ${0.1 + intensity * 0.4})`
+          };
+        }
       }
       dayCells.push(
-        <div key={`day-${day}`} className={dayClass}>
+        <div key={`day-${day}`} className={dayClass} style={heatmapStyle}>
           <span className="calendar-day-num">{day}</span>
           <span className="calendar-day-pl">{content}</span>
         </div>
@@ -944,7 +1111,29 @@ export default function App() {
       }
       if (passedRun) passes++; else if (breachedRun) ruins++;
     }
-    setSimResults({ passRate: (passes / 1000) * 100, ruinRate: (ruins / 1000) * 100 });
+    
+    // Theoretical Risk of Ruin (Gambler's Ruin formula)
+    const p = winRate;
+    const q = 1 - p;
+    // B/R ratio: accountSize / tradeRiskAmount
+    const N = 1 / riskPct;
+    // Gambler's ruin probability formula: ((1-p)/p)^N if p > 0.5, else 100%
+    let rorTheoretical = 0;
+    if (p > 0) {
+      if (p <= 0.5) {
+        rorTheoretical = 100.0;
+      } else {
+        rorTheoretical = Math.pow(q / p, N) * 100;
+      }
+    } else {
+      rorTheoretical = 100.0;
+    }
+    
+    setSimResults({ 
+      passRate: (passes / 1000) * 100, 
+      ruinRate: (ruins / 1000) * 100,
+      rorTheoretical: Math.min(rorTheoretical, 100)
+    });
   };
 
   // ─────────────────────────────────────────────
@@ -1010,8 +1199,16 @@ export default function App() {
     if (setupsChartRef.current) {
       if (setupsChartInstance.current) setupsChartInstance.current.destroy();
       const ss = {};
-      trades.forEach(t => { if (!ss[t.setup]) ss[t.setup] = { wins: 0, total: 0 }; ss[t.setup].total++; if (t.result === 'Win') ss[t.setup].wins++; });
-      const sL = Object.keys(ss), sD = sL.map(k => Math.round((ss[k].wins / ss[k].total) * 100));
+      trades.forEach(t => {
+        if (!ss[t.setup]) ss[t.setup] = { wins: 0, total: 0 };
+        if (t.result === 'Win') {
+          ss[t.setup].wins++;
+          ss[t.setup].total++;
+        } else if (t.result === 'Loss') {
+          ss[t.setup].total++;
+        }
+      });
+      const sL = Object.keys(ss), sD = sL.map(k => ss[k].total > 0 ? Math.round((ss[k].wins / ss[k].total) * 100) : 0);
       setupsChartInstance.current = new Chart(setupsChartRef.current, {
         type: 'bar',
         data: { labels: sL.length ? sL : ['No Data'], datasets: [{ data: sD.length ? sD : [0], backgroundColor: '#4facfe', borderRadius: 6 }] },
@@ -1084,6 +1281,59 @@ export default function App() {
         type: 'line',
         data: { labels: hours.map(h => `${h}:00`), datasets: [{ label: 'Wins', data: hourWins, borderColor: '#43e97b', tension: 0.3, fill: false }, { label: 'Losses', data: hourLosses, borderColor: '#fc5c7d', tension: 0.3, fill: false }] },
         options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { color: '#a4b0be', font: { size: 9 } } } }, scales: { x: { grid: { display: false }, ticks: { color: '#a4b0be', font: { size: 8 } } }, y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#a4b0be' } } } },
+      });
+    }
+
+    if (drawdownChartRef.current) {
+      if (drawdownChartInstance.current) drawdownChartInstance.current.destroy();
+      const ddLabels = ['Start'];
+      const ddData = [0];
+      let peak = accountSize;
+      let bal = accountSize;
+      computedTrades.forEach((t, i) => {
+        bal += t.netPL;
+        if (bal > peak) peak = bal;
+        ddData.push(-(peak - bal));
+        ddLabels.push(`T${i + 1}`);
+      });
+      drawdownChartInstance.current = new Chart(drawdownChartRef.current, {
+        type: 'line',
+        data: {
+          labels: ddLabels,
+          datasets: [{ data: ddData, borderColor: '#ff4757', borderWidth: 2, backgroundColor: 'rgba(255,71,87,0.08)', tension: 0.2, fill: true, pointRadius: ddData.length > 40 ? 0 : 3 }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: { color: 'rgba(255,255,255,0.03)' }, ticks: { color: '#a4b0be', font: { size: 9 } } },
+            y: { grid: { color: 'rgba(255,255,255,0.06)' }, ticks: { color: '#a4b0be', callback: v => '$' + v.toFixed(0) } }
+          }
+        }
+      });
+    }
+
+    if (sessionPlChartRef.current) {
+      if (sessionPlChartInstance.current) sessionPlChartInstance.current.destroy();
+      const sessions = ['London', 'New York', 'London/NY Overlap', 'Asian'];
+      const sessionPL = {};
+      sessions.forEach(s => { sessionPL[s] = 0; });
+      computedTrades.forEach(t => { if (sessionPL[t.session] !== undefined) sessionPL[t.session] += t.netPL; });
+      const values = sessions.map(s => sessionPL[s]);
+      sessionPlChartInstance.current = new Chart(sessionPlChartRef.current, {
+        type: 'bar',
+        data: {
+          labels: ['London', 'New York', 'LN/NY', 'Asian'],
+          datasets: [{ data: values, backgroundColor: values.map(v => v >= 0 ? '#2ed573' : '#ff4757'), borderRadius: 6 }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: '#a4b0be', font: { size: 9 } } },
+            y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#a4b0be', callback: v => '$' + v.toFixed(0) } }
+          }
+        }
       });
     }
   }, [activeTab, trades]);
@@ -1260,6 +1510,7 @@ export default function App() {
         ];
         const dbRules = await saveDailyRulesList(currentUser.id, dbAccount.id, defaultRules);
         setDailyRules(dbRules);
+        await refreshAccounts();
       }
     } catch (err) {
       console.warn("Could not save prop firm account to Supabase:", err);
@@ -1296,6 +1547,7 @@ export default function App() {
         ];
         const dbRules = await saveDailyRulesList(currentUser.id, dbAccount.id, defaultRules);
         setDailyRules(dbRules);
+        await refreshAccounts();
       }
     } catch (err) {
       console.warn("Could not save live account to Supabase:", err);
@@ -1399,11 +1651,17 @@ export default function App() {
         </div>
         <div className="main-journal-area">
           <div className="glass-card">
-            <div className="card-header"><h3>Log a New Trade</h3></div>
+            <div className="card-header flex-header">
+              <h3>{editingTradeIndex !== null ? '✎ Editing Trade #' + (editingTradeIndex + 1) : 'Log a New Trade'}</h3>
+              {editingTradeIndex !== null && (
+                <button type="button" className="btn btn-small btn-secondary" onClick={() => { setEditingTradeIndex(null); setLoggerForm({ pair: '', session: 'London', direction: 'BUY', lots: 0.40, risk: 40, slPips: 10, result: 'Win', pl: 80, setup: 'Liquidity Sweep', tags: '', grade: 'A+', emotionBefore: 'Calm', entryHour: new Date().getHours(), tradeDate: new Date().toISOString().split('T')[0], executions: [] }); }}>Cancel Edit</button>
+              )}
+            </div>
             <div className="card-body">
               <form onSubmit={handleLogTrade}>
                 <div className="form-grid">
                   <div className="form-group"><label>Asset Pair</label><input type="text" className="form-control" placeholder="EURUSD" value={loggerForm.pair} onChange={e => setLoggerForm(p => ({ ...p, pair: e.target.value }))} required /></div>
+                  <div className="form-group"><label>Trade Date</label><input type="date" className="form-control" value={loggerForm.tradeDate || new Date().toISOString().split('T')[0]} onChange={e => setLoggerForm(p => ({ ...p, tradeDate: e.target.value }))} /></div>
                   <div className="form-group"><label>Session</label><select className="form-control" value={loggerForm.session} onChange={e => setLoggerForm(p => ({ ...p, session: e.target.value }))}><option value="London">London</option><option value="New York">New York</option><option value="London/NY Overlap">London/NY Overlap</option><option value="Asian">Asian</option></select></div>
                   <div className="form-group"><label>Direction</label><select className="form-control" value={loggerForm.direction} onChange={e => setLoggerForm(p => ({ ...p, direction: e.target.value }))}><option value="BUY">BUY</option><option value="SELL">SELL</option></select></div>
                   <div className="form-group"><label>Lot Size</label><input type="number" step="0.01" className="form-control" value={loggerForm.lots} onChange={e => setLoggerForm(p => ({ ...p, lots: parseFloat(e.target.value) || 0 }))} required disabled={loggerForm.executions && loggerForm.executions.length > 0} /></div>
@@ -1412,7 +1670,40 @@ export default function App() {
                   <div className="form-group"><label>Result</label><select className="form-control" value={loggerForm.result} onChange={e => togglePLInput(e.target.value)}><option value="Win">Win</option><option value="Loss">Loss</option><option value="BE">Break-Even</option></select></div>
                   <div className="form-group"><label>Gross P/L ($)</label><input type="number" className="form-control" value={loggerForm.pl} onChange={e => setLoggerForm(p => ({ ...p, pl: parseFloat(e.target.value) || 0 }))} required disabled={loggerForm.executions && loggerForm.executions.length > 0} /></div>
                   <div className="form-group span-2"><label>Setup</label><select className="form-control" value={loggerForm.setup} onChange={e => setLoggerForm(p => ({ ...p, setup: e.target.value }))}><option value="Liquidity Sweep">HTF Liquidity Sweep</option><option value="Market Structure Break">Market Structure Break + FVG</option><option value="Order Block">Order Block / Breaker Retest</option><option value="Trend Pullback">Trend Continuation Pullback</option><option value="Other">Other Setup</option></select></div>
-                  <div className="form-group span-2"><label>Tags (comma-sep)</label><input type="text" className="form-control" placeholder="#FOMO, #A+Setup" value={loggerForm.tags} onChange={e => setLoggerForm(p => ({ ...p, tags: e.target.value }))} /></div>
+                  <div className="form-group span-2">
+                    <label>Tags (comma-sep)</label>
+                    <input type="text" className="form-control" placeholder="#FOMO, #A+Setup" value={loggerForm.tags} onChange={e => setLoggerForm(p => ({ ...p, tags: e.target.value }))} />
+                    {(() => {
+                      const allTags = Array.from(new Set(trades.flatMap(t => {
+                        if (!t.tags) return [];
+                        if (Array.isArray(t.tags)) return t.tags;
+                        return t.tags.split(',').map(tag => tag.trim());
+                      }))).filter(Boolean).slice(0, 8);
+                      if (allTags.length === 0) return null;
+                      return (
+                        <div className="tag-suggestions" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                          <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', display: 'inline-flex', alignItems: 'center' }}>Suggested:</span>
+                          {allTags.map(tag => (
+                            <button
+                              key={tag}
+                              type="button"
+                              className="tag-badge"
+                              style={{ border: 'none', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: 'var(--cyan)', padding: '2px 8px', borderRadius: '4px', fontSize: '0.72rem' }}
+                              onClick={() => {
+                                const currentTags = loggerForm.tags.split(',').map(x => x.trim()).filter(Boolean);
+                                if (!currentTags.includes(tag)) {
+                                  currentTags.push(tag);
+                                  setLoggerForm(prev => ({ ...prev, tags: currentTags.join(', ') }));
+                                }
+                              }}
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
                   <div className="form-group"><label>Grade</label><select className="form-control" value={loggerForm.grade} onChange={e => setLoggerForm(p => ({ ...p, grade: e.target.value }))}><option value="A+">A+ (Perfect)</option><option value="A">A (Good)</option><option value="B">B (Minor errors)</option><option value="C">C (Low quality)</option></select></div>
                   <div className="form-group"><label>Emotion Before</label><select className="form-control" value={loggerForm.emotionBefore} onChange={e => setLoggerForm(p => ({ ...p, emotionBefore: e.target.value }))}><option value="Calm">Calm & Focused</option><option value="Impatient">Impatient</option><option value="Fearful">Fearful / Anxious</option><option value="Greedy">Greedy</option></select></div>
                   <div className="form-group"><label>Entry Hour</label><select className="form-control" value={loggerForm.entryHour} onChange={e => setLoggerForm(p => ({ ...p, entryHour: parseInt(e.target.value) }))}>
@@ -1457,7 +1748,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="form-actions margin-top">
-                  <button type="submit" className="btn btn-primary"><PlusCircle size={16} /> Log Trade</button>
+                  <button type="submit" className="btn btn-primary">{editingTradeIndex !== null ? '✓ Save Changes' : <><PlusCircle size={16} /> Log Trade</>}</button>
                   <button type="button" className="btn btn-secondary" onClick={() => setChecklist(Array(10).fill(false))}>Reset Form</button>
                 </div>
               </form>
@@ -1469,31 +1760,96 @@ export default function App() {
               <button className="btn btn-small btn-secondary" onClick={clearAllTrades}>Clear All</button>
             </div>
             <div className="card-body overflow-x">
+              {/* Journal Search & Filter Bar */}
+              <div className="journal-filter-bar">
+                <div className="journal-search-wrap">
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="🔍 Search pair, setup, tags..."
+                    value={journalSearch}
+                    onChange={e => { setJournalSearch(e.target.value); setJournalPage(1); }}
+                  />
+                </div>
+                <select className="form-control" value={journalFilterResult} onChange={e => { setJournalFilterResult(e.target.value); setJournalPage(1); }}>
+                  <option value="All">All Results</option>
+                  <option value="Win">Wins</option>
+                  <option value="Loss">Losses</option>
+                  <option value="BE">Break-Even</option>
+                </select>
+                <select className="form-control" value={journalFilterSession} onChange={e => { setJournalFilterSession(e.target.value); setJournalPage(1); }}>
+                  <option value="All">All Sessions</option>
+                  <option value="London">London</option>
+                  <option value="New York">New York</option>
+                  <option value="London/NY Overlap">London/NY Overlap</option>
+                  <option value="Asian">Asian</option>
+                </select>
+                <select className="form-control" value={journalFilterSetup} onChange={e => { setJournalFilterSetup(e.target.value); setJournalPage(1); }}>
+                  <option value="All">All Setups</option>
+                  <option value="Liquidity Sweep">Liquidity Sweep</option>
+                  <option value="Market Structure Break">MSB + FVG</option>
+                  <option value="Order Block">Order Block</option>
+                  <option value="Trend Pullback">Trend Pullback</option>
+                  <option value="Other">Other</option>
+                </select>
+                {(journalSearch || journalFilterResult !== 'All' || journalFilterSession !== 'All' || journalFilterSetup !== 'All') && (
+                  <button className="btn btn-small btn-secondary" onClick={() => { setJournalSearch(''); setJournalFilterResult('All'); setJournalFilterSession('All'); setJournalFilterSetup('All'); setJournalPage(1); }}>
+                    × Clear
+                  </button>
+                )}
+              </div>
               <table className="journal-table">
-                <thead><tr><th>#</th><th>Date</th><th>Pair</th><th>Dir</th><th>Lots</th><th>Result</th><th>Net P/L</th><th>Balance</th><th>Grade</th><th>Setup</th><th>Tags</th><th>Review</th><th>Del</th></tr></thead>
+                <thead><tr><th>#</th><th>Date</th><th>Pair</th><th>Dir</th><th>Lots</th><th>Result</th><th>Net P/L</th><th>Balance</th><th>Grade</th><th>Setup</th><th>Tags</th><th>Review</th><th>Edit</th><th>Del</th></tr></thead>
                 <tbody>
-                  {computedTrades.length === 0
-                    ? <tr className="empty-state-row"><td colSpan="13">No trades yet. Log your first trade above!</td></tr>
-                    : [...computedTrades].reverse().map((trade, idx) => {
-                      const oi = computedTrades.length - 1 - idx;
-                      return (
-                        <tr key={oi}>
-                          <td>#{oi + 1}</td>
-                          <td>{trade.date}</td>
-                          <td><strong>{trade.pair}</strong></td>
-                          <td><span className={`badge ${trade.direction === 'BUY' ? 'badge-buy' : 'badge-sell'}`}>{trade.direction}</span></td>
-                          <td>{trade.lots.toFixed(2)}</td>
-                          <td><span className={`badge ${trade.result === 'Win' ? 'badge-win' : trade.result === 'Loss' ? 'badge-loss' : 'badge-be'}`}>{trade.result}</span></td>
-                          <td><strong className={trade.netPL > 0 ? 'color-safe' : trade.netPL < 0 ? 'color-danger' : ''}>{formatCurrency(trade.netPL)}</strong></td>
-                          <td>{formatCurrency(trade.postBalance)}</td>
-                          <td><span className={`badge badge-grade ${trade.grade === 'A+' ? 'aplus' : trade.grade === 'A' ? 'a' : trade.grade === 'B' ? 'b' : 'c'}`}>{trade.grade}</span></td>
-                          <td style={{ fontSize: '0.75rem' }}>{trade.setup}</td>
-                          <td>{trade.tags?.map((tag, ti) => <span key={ti} className="tag-badge">{tag}</span>)}</td>
-                          <td><button className={`btn btn-small ${trade.postReview ? 'btn-secondary' : 'btn-primary'}`} onClick={() => openReviewModal(oi)}>{trade.postReview ? '✓ Done' : 'Review'}</button></td>
-                          <td><button className="btn btn-small btn-secondary text-danger" onClick={() => deleteTrade(oi)}><Trash size={14} /></button></td>
-                        </tr>
-                      );
-                    })}
+                  {(() => {
+                    const q = journalSearch.toLowerCase();
+                    const filtered = [...computedTrades].reverse().filter((trade) => {
+                      const matchSearch = !q || trade.pair?.toLowerCase().includes(q) || trade.setup?.toLowerCase().includes(q) || (trade.tags && (Array.isArray(trade.tags) ? trade.tags.join(' ') : trade.tags).toLowerCase().includes(q));
+                      const matchResult = journalFilterResult === 'All' || trade.result === journalFilterResult;
+                      const matchSession = journalFilterSession === 'All' || trade.session === journalFilterSession;
+                      const matchSetup = journalFilterSetup === 'All' || trade.setup === journalFilterSetup;
+                      return matchSearch && matchResult && matchSession && matchSetup;
+                    });
+                    const totalPages = Math.ceil(filtered.length / JOURNAL_PAGE_SIZE);
+                    const paginated = filtered.slice((journalPage - 1) * JOURNAL_PAGE_SIZE, journalPage * JOURNAL_PAGE_SIZE);
+                    if (filtered.length === 0) return <tr className="empty-state-row"><td colSpan="14">{computedTrades.length === 0 ? 'No trades yet. Log your first trade above!' : 'No trades match your filters.'}</td></tr>;
+                    return (
+                      <>
+                        {paginated.map((trade) => {
+                          const oi = computedTrades.indexOf(trade);
+                          return (
+                            <tr key={oi}>
+                              <td>#{oi + 1}</td>
+                              <td>{trade.date}</td>
+                              <td><strong>{trade.pair}</strong></td>
+                              <td><span className={`badge ${trade.direction === 'BUY' ? 'badge-buy' : 'badge-sell'}`}>{trade.direction}</span></td>
+                              <td>{trade.lots.toFixed(2)}</td>
+                              <td><span className={`badge ${trade.result === 'Win' ? 'badge-win' : trade.result === 'Loss' ? 'badge-loss' : 'badge-be'}`}>{trade.result}</span></td>
+                              <td><strong className={trade.netPL > 0 ? 'color-safe' : trade.netPL < 0 ? 'color-danger' : ''}>{formatCurrency(trade.netPL)}</strong></td>
+                              <td>{formatCurrency(trade.postBalance)}</td>
+                              <td><span className={`badge badge-grade ${trade.grade === 'A+' ? 'aplus' : trade.grade === 'A' ? 'a' : trade.grade === 'B' ? 'b' : 'c'}`}>{trade.grade}</span></td>
+                              <td style={{ fontSize: '0.75rem' }}>{trade.setup}</td>
+                              <td>{Array.isArray(trade.tags) ? trade.tags.map((tag, ti) => <span key={ti} className="tag-badge">{tag}</span>) : null}</td>
+                              <td><button className={`btn btn-small ${trade.postReview ? 'btn-secondary' : 'btn-primary'}`} onClick={() => openReviewModal(oi)}>{trade.postReview ? '✓ Done' : 'Review'}</button></td>
+                              <td><button className="btn btn-small btn-primary" style={{ marginRight: '4px' }} onClick={() => handleEditTrade(oi)} title="Edit">✎</button></td>
+                              <td><button className="btn btn-small btn-secondary text-danger" onClick={() => deleteTrade(oi)}>🗑</button></td>
+                            </tr>
+                          );
+                        })}
+                        {totalPages > 1 && (
+                          <tr>
+                            <td colSpan="14">
+                              <div className="journal-pagination">
+                                <button className="btn btn-small btn-secondary" disabled={journalPage <= 1} onClick={() => setJournalPage(p => p - 1)}>&laquo; Prev</button>
+                                <span style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>Page {journalPage} of {totalPages} ({filtered.length} trades)</span>
+                                <button className="btn btn-small btn-secondary" disabled={journalPage >= totalPages} onClick={() => setJournalPage(p => p + 1)}>Next &raquo;</button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </>
+                    );
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -1505,6 +1861,22 @@ export default function App() {
 
   const renderAnalyticsView = () => (
     <section className="tab-content active">
+      {/* Weekly Summary Card */}
+      <div className="glass-card weekly-summary-card" style={{ marginBottom: '18px', background: 'linear-gradient(135deg, rgba(0,230,180,0.06) 0%, rgba(91,140,255,0.06) 100%)', border: '1px solid rgba(0,230,180,0.18)' }}>
+        <div className="card-body" style={{ display: 'flex', alignItems: 'center', gap: '32px', flexWrap: 'wrap', padding: '16px 24px' }}>
+          <div style={{ flex: '0 0 auto' }}>
+            <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>This Week</div>
+            <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.05rem', fontWeight: 800, color: 'var(--cyan)' }}>Weekly Summary</div>
+          </div>
+          {[{label: 'Trades', val: thisWeekSummary.trades, color: 'var(--color-text-main)'}, {label: 'Win Rate', val: thisWeekSummary.winRate + '%', color: thisWeekSummary.winRate >= 60 ? 'var(--green)' : thisWeekSummary.winRate >= 40 ? 'var(--gold)' : 'var(--danger)'}, {label: 'Net P/L', val: (thisWeekSummary.pl >= 0 ? '+' : '') + '$' + thisWeekSummary.pl.toFixed(0), color: thisWeekSummary.pl >= 0 ? 'var(--green)' : 'var(--danger)'}, {label: 'Best Setup', val: thisWeekSummary.bestSetup, color: 'var(--blue)'}].map((item, i) => (
+            <div key={i} style={{ flex: '1', minWidth: '100px', textAlign: 'center' }}>
+              <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>{item.label}</div>
+              <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem', fontWeight: 800, color: item.color }}>{item.val}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
       <div className="grid-layout cols-2">
         <div className="glass-card">
           <div className="card-header"><h3>Equity Curve</h3></div>
@@ -1535,6 +1907,16 @@ export default function App() {
         <div className="glass-card"><div className="card-header"><h3>R-Multiple Distribution</h3></div><div className="card-body chart-container-small"><canvas ref={rMultipleChartRef}></canvas></div></div>
         <div className="glass-card"><div className="card-header"><h3>Day of Week Performance</h3></div><div className="card-body chart-container-small"><canvas ref={dayOfWeekChartRef}></canvas></div></div>
         <div className="glass-card"><div className="card-header"><h3>Hourly Win/Loss Distribution</h3></div><div className="card-body chart-container-small"><canvas ref={hourlyChartRef}></canvas></div></div>
+      </div>
+      <div className="grid-layout cols-2 margin-top">
+        <div className="glass-card">
+          <div className="card-header"><h3>Drawdown Curve</h3></div>
+          <div className="card-body chart-container-large"><canvas ref={drawdownChartRef}></canvas></div>
+        </div>
+        <div className="glass-card">
+          <div className="card-header"><h3>Session Net P/L</h3></div>
+          <div className="card-body chart-container-large"><canvas ref={sessionPlChartRef}></canvas></div>
+        </div>
       </div>
     </section>
   );
@@ -1920,6 +2302,13 @@ export default function App() {
         <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
       )}
 
+      {/* ── Offline Banner ── */}
+      {!isOnline && (
+        <div className="offline-banner">
+          <span>⚡ You're offline — changes are saved locally and will sync when reconnected.</span>
+        </div>
+      )}
+
       {/* Sidebar */}
       <aside className={`sidebar${sidebarOpen ? ' sidebar-open' : ''}`}>
         {/* Mobile close btn */}
@@ -1933,6 +2322,26 @@ export default function App() {
             <span className={`mode-badge ${isPropFirm ? 'prop' : 'live'}`}>{isPropFirm ? '🏆 Prop Firm' : '📈 Live'}</span>
           </div>
         </div>
+
+        {/* Account Switcher */}
+        {userAccounts.length > 0 && (
+          <div className="sidebar-account-switcher" style={{ padding: '0 16px 12px 16px', borderBottom: '1px solid var(--border-color)', marginBottom: '12px' }}>
+            <label style={{ fontSize: '0.65rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', marginBottom: '6px' }}>Active Account</label>
+            <select 
+              className="form-control" 
+              style={{ fontSize: '0.78rem', background: 'var(--bg-card)', borderColor: 'var(--border-color)', color: 'var(--color-text-main)', height: '36px', padding: '0 8px' }}
+              value={activeAccountId || ''} 
+              onChange={e => handleAccountSwitch(e.target.value)}
+            >
+              {userAccounts.map(acc => (
+                <option key={acc.id} value={acc.id} style={{ background: '#0b0f19' }}>
+                  {acc.mode === 'propfirm' ? `🏆 ${acc.firm_name}` : `📈 ${acc.name}`}
+                </option>
+              ))}
+              <option value="new" style={{ background: '#0b0f19', color: 'var(--cyan)' }}>+ Create New Account</option>
+            </select>
+          </div>
+        )}
         <nav className="nav-menu">
           {navItems.map(item => (
             <button
@@ -1992,12 +2401,30 @@ export default function App() {
                 </div>
               </div>
             )}
+            <button 
+              className="btn btn-small btn-secondary theme-toggle-btn" 
+              onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')}
+              style={{ marginRight: '8px', minWidth: '40px', height: '38px', padding: '0 10px', fontSize: '0.82rem' }}
+              title="Toggle Theme"
+            >
+              {theme === 'dark' ? '☀️' : '🌙'}
+            </button>
             <div className="quick-balance">
               <span className="label">Balance</span>
               <h3 className={totalProfit >= 0 ? 'color-safe' : 'color-danger'}>{formatCurrency(currentBalance)}</h3>
             </div>
           </div>
         </header>
+
+        {breached && (
+          <div className="breach-alert-banner" style={{ background: 'rgba(255, 77, 109, 0.12)', border: '1px solid rgba(255, 77, 109, 0.3)', borderRadius: '12px', padding: '12px 20px', display: 'flex', alignItems: 'center', gap: '12px', margin: '0 24px 20px 24px', color: 'var(--color-danger)' }}>
+            <AlertTriangle size={20} />
+            <div>
+              <strong style={{ display: 'block', fontSize: '0.9rem', color: '#ff4757' }}>Account Rules Breached!</strong>
+              <span style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>{breachMessage} Stop trading immediately to preserve your challenge.</span>
+            </div>
+          </div>
+        )}
 
         {/* ── PROP FIRM DASHBOARD ── */}
         {activeTab === 'dashboard' && isPropFirm && (
@@ -2184,11 +2611,15 @@ export default function App() {
                   <div style={{ display: 'flex', justifyContent: 'space-around', marginBottom: 24 }}>
                     <div style={{ textAlign: 'center' }}>
                       <span className="label" style={{ fontSize: '0.75rem', color: '#a4b0be', textTransform: 'uppercase' }}>Pass Rate</span>
-                      <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.8rem', fontWeight: 800, color: simResults ? (simResults.passRate >= 70 ? 'var(--color-safe)' : simResults.passRate >= 40 ? 'var(--color-warning)' : 'var(--color-danger)') : '#a4b0be', marginTop: 6 }}>{simResults ? `${simResults.passRate.toFixed(1)}%` : '--%'}</h1>
+                      <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.4rem', fontWeight: 800, color: simResults ? (simResults.passRate >= 70 ? 'var(--color-safe)' : simResults.passRate >= 40 ? 'var(--color-warning)' : 'var(--color-danger)') : '#a4b0be', marginTop: 6 }}>{simResults ? `${simResults.passRate.toFixed(1)}%` : '--%'}</h1>
                     </div>
                     <div style={{ textAlign: 'center' }}>
-                      <span className="label" style={{ fontSize: '0.75rem', color: '#a4b0be', textTransform: 'uppercase' }}>Ruin Rate</span>
-                      <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.8rem', fontWeight: 800, color: simResults ? (simResults.ruinRate >= 50 ? 'var(--color-danger)' : simResults.ruinRate >= 20 ? 'var(--color-warning)' : 'var(--color-safe)') : '#a4b0be', marginTop: 6 }}>{simResults ? `${simResults.ruinRate.toFixed(1)}%` : '--%'}</h1>
+                      <span className="label" style={{ fontSize: '0.75rem', color: '#a4b0be', textTransform: 'uppercase' }}>Sim Ruin Rate</span>
+                      <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.4rem', fontWeight: 800, color: simResults ? (simResults.ruinRate >= 50 ? 'var(--color-danger)' : simResults.ruinRate >= 20 ? 'var(--color-warning)' : 'var(--color-safe)') : '#a4b0be', marginTop: 6 }}>{simResults ? `${simResults.ruinRate.toFixed(1)}%` : '--%'}</h1>
+                    </div>
+                    <div style={{ textAlign: 'center' }}>
+                      <span className="label" style={{ fontSize: '0.75rem', color: '#a4b0be', textTransform: 'uppercase' }}>Theoretical RoR</span>
+                      <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.4rem', fontWeight: 800, color: simResults ? (simResults.rorTheoretical >= 50 ? 'var(--color-danger)' : simResults.rorTheoretical >= 20 ? 'var(--color-warning)' : 'var(--color-safe)') : '#a4b0be', marginTop: 6 }}>{simResults ? `${simResults.rorTheoretical.toFixed(1)}%` : '--%'}</h1>
                     </div>
                   </div>
                   <div className="progress-bar-container" style={{ height: 10 }}>
@@ -2197,11 +2628,11 @@ export default function App() {
                   {!simResults ? (
                     <div className="alert-box note margin-top"><Info size={14} /><span>Click "Run 1,000 Simulations" to generate your report.</span></div>
                   ) : simResults.passRate >= 70 ? (
-                    <div className="alert-box safe margin-top"><CheckCircle2 size={16} /><div><strong>Excellent Expectancy!</strong><p style={{ marginTop: 4, fontSize: '0.8rem' }}>Pass rate: <strong>{simResults.passRate.toFixed(1)}%</strong>. Ruin chance: <strong>{simResults.ruinRate.toFixed(1)}%</strong>. Maintain discipline.</p></div></div>
+                    <div className="alert-box safe margin-top"><CheckCircle2 size={16} /><div><strong>Excellent Expectancy!</strong><p style={{ marginTop: 4, fontSize: '0.8rem' }}>Pass rate: <strong>{simResults.passRate.toFixed(1)}%</strong>. Ruin chance: <strong>{simResults.ruinRate.toFixed(1)}%</strong>. Theoretical Ruin: <strong>{simResults.rorTheoretical.toFixed(1)}%</strong>.</p></div></div>
                   ) : simResults.passRate >= 40 ? (
-                    <div className="alert-box warning margin-top"><AlertTriangle size={16} /><div><strong>Moderate Risk</strong><p style={{ marginTop: 4, fontSize: '0.8rem' }}>Pass: <strong>{simResults.passRate.toFixed(1)}%</strong>. Ruin: <strong>{simResults.ruinRate.toFixed(1)}%</strong>. Keep R:R ≥ 1:2.</p></div></div>
+                    <div className="alert-box warning margin-top"><AlertTriangle size={16} /><div><strong>Moderate Risk</strong><p style={{ marginTop: 4, fontSize: '0.8rem' }}>Pass: <strong>{simResults.passRate.toFixed(1)}%</strong>. Ruin: <strong>{simResults.ruinRate.toFixed(1)}%</strong>. Theoretical Ruin: <strong>{simResults.rorTheoretical.toFixed(1)}%</strong>.</p></div></div>
                   ) : (
-                    <div className="alert-box danger margin-top"><ShieldAlert size={16} /><div><strong>High Failure Risk!</strong><p style={{ marginTop: 4, fontSize: '0.8rem' }}>Only <strong>{simResults.passRate.toFixed(1)}%</strong> pass rate. Reduce risk to 0.25%.</p></div></div>
+                    <div className="alert-box danger margin-top"><ShieldAlert size={16} /><div><strong>High Failure Risk!</strong><p style={{ marginTop: 4, fontSize: '0.8rem' }}>Only <strong>{simResults.passRate.toFixed(1)}%</strong> pass rate. Ruin: <strong>{simResults.ruinRate.toFixed(1)}%</strong>. Theoretical Ruin: <strong>{simResults.rorTheoretical.toFixed(1)}%</strong>.</p></div></div>
                   )}
                 </div>
               </div>

@@ -64,6 +64,42 @@
   --font-body:    'Outfit', sans-serif;
 }
 
+[data-theme="light"] {
+  --bg-primary:    #f5f6fa;
+  --bg-secondary:  #ffffff;
+  --bg-card:       rgba(255, 255, 255, 0.85);
+  --bg-card-hover: rgba(255, 255, 255, 0.95);
+
+  /* Borders */
+  --border-color:  rgba(0, 0, 0, 0.08);
+  --border-hover:  rgba(0, 230, 180, 0.60);
+
+  /* Five Accent Palette — slightly tuned for light mode readability */
+  --cyan:    #00b894;   /* electric emerald-cyan */
+  --green:   #00cc7a;   /* mint green       */
+  --blue:    #3867d6;   /* periwinkle blue   */
+  --purple:  #8854d0;   /* hot violet            */
+  --gold:    #f1c40f;   /* pure amber gold       */
+  --coral:   #eb3b5a;   /* coral         */
+  --danger:  #d63031;   /* red-pink          */
+
+  /* Text */
+  --color-text-main:  #2d3436;
+  --color-text-muted: #636e72;
+
+  /* Sidebar gradient */
+  --sidebar-grad: linear-gradient(180deg, #ffffff 0%, #f5f6fa 100%);
+
+  /* Glows */
+  --glow-cyan:   0 0 16px rgba(0,   184, 148, 0.2);
+  --glow-green:  0 0 16px rgba(0,   204, 122, 0.2);
+  --glow-blue:   0 0 16px rgba(56,  103, 214, 0.2);
+  --glow-purple: 0 0 16px rgba(136, 84,  208, 0.2);
+  --glow-gold:   0 0 16px rgba(241, 196,  15, 0.2);
+  --glow-danger: 0 0 16px rgba(214, 48,   49, 0.2);
+  --shadow-card: 0 10px 30px 0 rgba(0, 0, 0, 0.06);
+}
+
 /* ─── Reset ─────────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 body {
@@ -2088,3 +2124,87 @@ textarea.form-control { resize: vertical; min-height: 80px; }
     padding-bottom: calc(80px + env(safe-area-inset-bottom));
   }
 }
+
+/* ─── Offline Banner ─── */
+.offline-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 9999;
+  background: linear-gradient(90deg, #ffcc00 0%, #ff9f43 100%);
+  color: #0b0f19;
+  padding: 8px 16px;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  animation: slideDown 0.3s ease-out;
+}
+
+@keyframes slideDown {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(0); }
+}
+
+/* ─── Journal Filter Bar ─── */
+.journal-filter-bar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+.journal-search-wrap {
+  flex: 1;
+  min-width: 200px;
+}
+.journal-filter-bar .form-control {
+  min-width: 140px;
+  height: 38px;
+  background: var(--bg-primary);
+  border-color: var(--border-color);
+}
+
+/* ─── Journal Pagination ─── */
+.journal-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 10px 0;
+}
+.journal-pagination span {
+  font-weight: 500;
+}
+
+/* ─── Skeletons for Loading State ─── */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.skeleton-card {
+  background: var(--bg-card);
+  border-radius: 16px;
+  padding: 24px;
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.skeleton-line {
+  height: 16px;
+  width: 100%;
+  background: linear-gradient(90deg, rgba(255,255,255,0.02) 25%, rgba(255,255,255,0.06) 50%, rgba(255,255,255,0.02) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: 4px;
+}
+.skeleton-line.title { width: 35%; height: 12px; }
+.skeleton-line.value { width: 60%; height: 36px; }
+.skeleton-line.footer { width: 45%; height: 10px; }
+
