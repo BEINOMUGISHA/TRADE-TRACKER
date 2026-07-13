@@ -104,6 +104,7 @@ export default function App() {
 
   // ── Shared State ──
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [phase, setPhase] = useState(1);
   const [trades, setTrades] = useState([]);
   const [strategy, setStrategy] = useState('controlled');
@@ -1897,11 +1898,34 @@ export default function App() {
   const isPropFirm = accountMode === 'propfirm';
   const accountLabel = isPropFirm ? propSettings.firmName : liveSettings.accountName;
 
+  const navItems = [
+    { id: 'dashboard', icon: <LayoutDashboard size={20} />, label: 'Dashboard' },
+    { id: 'journal',   icon: <BookOpen size={20} />,        label: 'Journal'   },
+    { id: 'analytics', icon: <BarChart3 size={20} />,       label: 'Analytics' },
+    ...(isPropFirm ? [{ id: 'planner', icon: <Compass size={20} />, label: 'Planner' }] : []),
+    { id: 'settings',  icon: <Sliders size={20} />,         label: 'Settings'  },
+  ];
+
+  const handleNavClick = (tabId) => {
+    setActiveTab(tabId);
+    setSidebarOpen(false);
+  };
+
   return (
     <div className="app-container" style={{ position: 'relative' }}>
       <ThreeBackground faint particleCount={80} opacity={0.6} />
+
+      {/* ── Mobile Sidebar Overlay ── */}
+      {sidebarOpen && (
+        <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
+      )}
+
       {/* Sidebar */}
-      <aside className="sidebar">
+      <aside className={`sidebar${sidebarOpen ? ' sidebar-open' : ''}`}>
+        {/* Mobile close btn */}
+        <button className="sidebar-close-btn" onClick={() => setSidebarOpen(false)} aria-label="Close menu">
+          ✕
+        </button>
         <div className="brand">
           <div className="brand-logo"><Crown className="logo-icon" /></div>
           <div className="brand-info">
@@ -1910,11 +1934,15 @@ export default function App() {
           </div>
         </div>
         <nav className="nav-menu">
-          <button className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}><LayoutDashboard size={18} /> Dashboard</button>
-          <button className={`nav-item ${activeTab === 'journal' ? 'active' : ''}`} onClick={() => setActiveTab('journal')}><BookOpen size={18} /> Trade Journal</button>
-          <button className={`nav-item ${activeTab === 'analytics' ? 'active' : ''}`} onClick={() => setActiveTab('analytics')}><BarChart3 size={18} /> Analytics</button>
-          {isPropFirm && <button className={`nav-item ${activeTab === 'planner' ? 'active' : ''}`} onClick={() => setActiveTab('planner')}><Compass size={18} /> Strategy Planner</button>}
-          <button className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => setActiveTab('settings')}><Sliders size={18} /> Settings & Data</button>
+          {navItems.map(item => (
+            <button
+              key={item.id}
+              className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
+              onClick={() => handleNavClick(item.id)}
+            >
+              {item.icon} {item.label}
+            </button>
+          ))}
         </nav>
         <div className="sidebar-footer">
           {isPropFirm && (
@@ -1923,10 +1951,9 @@ export default function App() {
               <span>{breached ? breachMessage : 'Rules Intact'}</span>
             </div>
           )}
-          <button className="btn btn-switch-mode" onClick={() => setAccountMode(null)}>
+          <button className="btn btn-switch-mode" onClick={() => { setAccountMode(null); setSidebarOpen(false); }}>
             <RefreshCw size={14} /> Switch Account Mode
           </button>
-
           {/* ── User Profile Card ── */}
           <div className="sidebar-user-card">
             <div className="sidebar-user-avatar">
@@ -1936,11 +1963,7 @@ export default function App() {
               <div className="sidebar-user-name">{currentUser?.name || 'Trader'}</div>
               <div className="sidebar-user-email">{currentUser?.email || ''}</div>
             </div>
-            <button
-              className="sidebar-logout-btn"
-              onClick={handleLogout}
-              title="Sign Out"
-            >
+            <button className="sidebar-logout-btn" onClick={handleLogout} title="Sign Out">
               <LogOut size={15} />
             </button>
           </div>
@@ -1950,6 +1973,11 @@ export default function App() {
       {/* Main Content */}
       <main className="main-content">
         <header className="top-header">
+          {/* ── Hamburger (mobile only) ── */}
+          <button className="hamburger-btn" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
+            <span /><span /><span />
+          </button>
+
           <div className="header-title">
             <h1>{activeTab === 'dashboard' ? 'Dashboard' : activeTab === 'journal' ? 'Trade Journal' : activeTab === 'analytics' ? 'Analytics' : activeTab === 'planner' ? 'Strategy Planner' : 'Settings & Data'}</h1>
             <p className="text-muted">{accountLabel} · {formatCurrency(currentBalance)}</p>
@@ -1965,7 +1993,7 @@ export default function App() {
               </div>
             )}
             <div className="quick-balance">
-              <span className="label">Net Balance</span>
+              <span className="label">Balance</span>
               <h3 className={totalProfit >= 0 ? 'color-safe' : 'color-danger'}>{formatCurrency(currentBalance)}</h3>
             </div>
           </div>
@@ -2275,6 +2303,20 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* ── Mobile Bottom Navigation Bar ── */}
+      <nav className="mobile-bottom-nav">
+        {navItems.map(item => (
+          <button
+            key={item.id}
+            className={`mobile-nav-item ${activeTab === item.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(item.id)}
+          >
+            <span className="mobile-nav-icon">{item.icon}</span>
+            <span className="mobile-nav-label">{item.label}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }
